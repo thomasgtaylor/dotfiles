@@ -421,10 +421,52 @@ index eba56bb..f111af1 100644
            .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
            .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
 diff --git a/packages/spaces-sidebar/mods/spaces-sidebar/main.js b/packages/spaces-sidebar/mods/spaces-sidebar/main.js
-index 54e090f..3e79361 100644
+index 54e090f..9fc0659 100644
 --- a/packages/spaces-sidebar/mods/spaces-sidebar/main.js
 +++ b/packages/spaces-sidebar/mods/spaces-sidebar/main.js
-@@ -342,7 +342,10 @@ export default class Spaces extends View {
+@@ -20,7 +20,7 @@
+
+ import { View, div, svg } from "gpui-kit";
+ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+-import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, layoutOptions, props, home, nextCommand, notify, checking } from "herdr";
++import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, settings, shared, setShared, watchFolder, window, layout, layoutOptions, props, home, nextCommand, notify, checking } from "herdr";
+ import * as model from "./model.js";
+ import * as opening from "./open.js";
+ import * as external from "./external-apps.js";
+@@ -29,6 +29,7 @@ import Menu, { naming, openMenu } from "./menu.js";
+ import Naming from "./naming.js";
+ import * as names from "./names.js";
+ import { PALETTE, DEFAULT_COLOR, lettersOn, markFill } from "./colors.js";
++import { marker as prMarker, PrStatuses } from "./pr-status.js";
+
+ const MOD = "spaces-sidebar";
+ const machineOf = model.machineOf;
+@@ -96,6 +97,8 @@ const RAIL_CELL = 32;
+ // stays readable instead of turning into an ellipsis next to a long branch.
+ const SIDE_MIN = 48;
+ const railCell = (el) => h_flex().flex_none().justify_center().child(el);
++const prGlyph = (badge) => h_flex().size(16).flex_none().items_center().justify_center()
++  .text_size(16).text_color(badge.color).child(badge.glyph);
+ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+ // Changes made outside Herdr (an editor's save, a commit in another app): looked
+ // for this often, in repos the list shows, while the window is in front.
+@@ -173,6 +176,7 @@ export default class Spaces extends View {
+       return;
+     }
+     this.git = {}; // a place's key (spaceLocations) -> { name, branch, ahead, behind, repo, top, linked }, null: not a repo
++    this.prs = new PrStatuses(exec);
+     this.checked = {}; // a place's key -> when it was last looked at
+     this.unsure = new Set(); // places' keys git couldn't answer for (a machine away)
+     this.pending = new Set(); // places' keys to look at next
+@@ -227,6 +231,7 @@ export default class Spaces extends View {
+     cx.timer.every(2000, (cx) => this.pollStacks(cx));
+     // Refresh only when the refs could have changed (see `due`).
+     cx.timer.every(250, (cx) => { if (window()?.visible) this.checkNew(cx); });
++    cx.timer.every(2000, (cx) => { if (window()?.visible) this.prs.refresh(this.git, cx); });
+   }
+
+   checkNew(cx) {
+@@ -342,7 +347,10 @@ export default class Spaces extends View {
      const m = w.machine ?? null;
      if (!folder) return [];
      const files = this.stackFiles[JSON.stringify([m, folder])]?.found;
@@ -436,3 +478,62 @@ index 54e090f..3e79361 100644
    }
 
    // Starts or stops stacks on a machine, one after another, and asks again what runs when done.
+@@ -565,7 +573,13 @@ export default class Spaces extends View {
+     const loc = (w) => locations.get(w.id);
+     const ready = (w) => this.shown.has(w.id) || loc(w).key in this.git || now - (this.born[w.id] ??= now) > 1500;
+     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
+-    const list = sp.map((w, i) => ({ w, i, g: this.git[loc(w).key] ?? null }));
++    const dark = settings().dark === true;
++    const list = sp.map((w, i) => {
++      const key = loc(w).key;
++      const g = this.git[key] ?? null;
++      const pr = g && this.prs.get(key, g.branch);
++      return { w, i, g, badge: pr ? prMarker(pr, dark) : null };
++    });
+     const byId = new Map(list.map((r) => [r.w.id, r]));
+     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
+     const nested = (r) => Boolean(r.g?.linked && mains.has(r.g.repo));
+@@ -1077,7 +1091,7 @@ export default class Spaces extends View {
+   // `at`: the row's place. { node: the space it's drawn under (itself, or its repo's for a worktree
+   // row), kids: the worktree spaces under that one, folder, first/last: of its node's rows,
+   // closes: the last row of its folder }.
+-  row({ w, i, g, tree }, t, at) {
++  row({ w, i, g, tree, badge }, t, at) {
+     const on = w.active;
+     const d = this.drag, o = this.over;
+     const aimed = o?.on === "space" && o.id === at.node;
+@@ -1135,11 +1149,13 @@ export default class Spaces extends View {
+         h_flex()
+           .gap(9)
+           .items_center()
+-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
++          .when(Boolean(tree), el => el.pl(22).child(badge ? prGlyph(badge).tooltip(badge.label)
++            : svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
+           .when(!tree && letters, el => el.child(div().relative().size(18).flex_none()
+             .child(this.letterMark(label, fill))
+             .when(sessions > 0, el => el.child(this.sessionBadge(sessions, urgent, on, t)))))
+           .when(!tree && !letters, el => el.child(this.dotMark(emoji, fill, sessions > 0 ? this.sessionBadge(sessions, urgent, on, t, "dot") : null)))
++          .when(!tree && Boolean(badge), el => el.child(prGlyph(badge).tooltip(badge.label)))
+           .when(Boolean(tree) && sessions > 0, el => el.child(this.sessionBadge(sessions, urgent, on, t, "inline")))
+           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(text))
+           .child(g ? this.gitTail(g, tree, w.name, t, w.id) : div().flex_1())
+@@ -1229,7 +1245,7 @@ export default class Spaces extends View {
+
+   // A space on the rail: the same mark as the open list (the color dot a size up), so a folded
+   // space is still recognised, and its name in a tooltip (as sheet-side).
+-  compact({ w }, t) {
++  compact({ w, badge }, t) {
+     const label = names.space(w.name); // hide names
+     const letters = lettersOn();
+     const fill = markFill(t, (shared("space.colors") ?? {})[w.id], letters);
+@@ -1245,8 +1261,8 @@ export default class Spaces extends View {
+       .when(w.active, (el) => el.bg(t.selected))
+       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
+       .on_click(() => run("space.select", { id: w.id }))
+-      .tooltip(label)
+-      .child(letters ? div().size(18).flex_none().child(this.letterMark(label, fill))
++      .tooltip(badge ? `${label} · ${badge.label}` : label)
++      .child(badge ? prGlyph(badge) : letters ? div().size(18).flex_none().child(this.letterMark(label, fill))
+         : emoji ? div().text_size(14).child(emoji)
+         : div().size(14).rounded(5).bg(fill).opacity(w.active ? 1 : 0.75))
+       .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));

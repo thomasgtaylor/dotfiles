@@ -43,6 +43,7 @@ for package in "$work_dir"/powertools/packages/*/mods; do
   case "$package" in */spotify-mini/mods) continue ;; esac
   cp -R "$package"/. "$stage/mods/"
 done
+cp "$source_dir/mods/spaces-sidebar/pr-status.js" "$stage/mods/spaces-sidebar/"
 cp "$source_dir"/layouts/herdr-powertools.json "$stage/layouts/"
 cp "$source_dir"/{keys,settings,external-apps}.json "$stage/"
 
