@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+# A standalone scheduler should never follow updates to the TUI plugin.
+if [ "$#" -eq 5 ] && [ "$1" = plugin ] && [ "$2" = list ] &&
+   [ "$3" = --plugin ] && [ "$4" = dnzzl.automations ] && [ "$5" = --json ]; then
+    printf '%s\n' '{"result":{"plugins":[]}}'
+    exit 0
+fi
+
+shim_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$PATH" in
+    "$shim_dir":*) export PATH=${PATH#*:} ;;
+esac
+exec herdr "$@"

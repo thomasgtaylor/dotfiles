@@ -1,0 +1,8 @@
+{
+  "apps": [],
+  "disabledApps": [
+    "textedit",
+    "vscode",
+    "obsidian"
+  ]
+}

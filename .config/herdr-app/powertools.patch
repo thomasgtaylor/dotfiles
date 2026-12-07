@@ -1,0 +1,438 @@
+diff --git a/packages/agent-usage/mods/agent-usage/glance.js b/packages/agent-usage/mods/agent-usage/glance.js
+index 55475a0..701131c 100644
+--- a/packages/agent-usage/mods/agent-usage/glance.js
++++ b/packages/agent-usage/mods/agent-usage/glance.js
+@@ -7,15 +7,14 @@
+ // too); without node, they read the cache file and its age themselves. Every CODEX_EVERY, one
+ // small `sh` (CODEX_READ) prints the last rate_limits lines of the newest Codex session file, and
+ // without one the dialog's snapshot stands in. Every dashboard collection publishes its limits
+-// to the widget. Its refresh button reads both agents immediately using the same light poll.
++// to the widget.
+ //
+-// Each agent has a row for its most urgent window. Hovering previews its forecast in the shared
+-// footer. The rail keeps both icons and percentages, with the full reading on hover.
++// Each agent has a row for its most urgent window, with the forecast on hover.
+
+-import { div, image, svg } from "gpui-kit";
++import { div, image } from "gpui-kit";
+ import { v_flex, h_flex } from "gpui-base";
+-import { readTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, window as app } from "herdr";
+-import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor } from "./limits.js";
++import { readTextFile, exec, home, appHome, theme, settings, layout, run, checking, shared, setShared, window as app } from "herdr";
++import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, levelColor } from "./limits.js";
+ import { WEEK_MS } from "./pace.js";
+
+ const CACHE = () => `${home()}/.claude/statusline/.usage-cache.json`;
+@@ -78,9 +77,7 @@ export default class Glance {
+     this.codexAt = 0;
+     this.dashboardAt = 0;
+     this.pollId = 0;
+-    this.refreshing = false;
+     this.sig = null;
+-    this.hoverAgent = null;
+     this.shown = null;     // what render() draws: one forecast per agent with a reading
+     if (checking()) return;
+     cx.spawn(async (cx) => { await this.look(cx, true); });
+@@ -100,39 +97,27 @@ export default class Glance {
+     return this.updateShown(now);
+   }
+
+-  async look(cx, forceCodex, manual = false) {
+-    if (this.refreshing) return;
++  async look(cx, forceCodex) {
+     const id = ++this.pollId;
+-    if (manual) {
+-      this.refreshing = true;
+-      cx.notify();
+-    }
+     const now = Date.now();
+     if (this.syncDashboard(now)) cx.notify();
+     const dashboardAt = this.dashboardAt;
+-    try {
+-      const checkCodex = forceCodex || now - this.codexAt >= CODEX_EVERY;
+-      const [local, codex] = await Promise.all([this.readClaude(), checkCodex ? this.readCodex() : this.codex]);
+-      if (this.syncDashboard(Date.now())) cx.notify();
+-      // A dashboard collection or a manual refresh can finish while a poll is in flight.
+-      if (id !== this.pollId || dashboardAt !== this.dashboardAt) return;
+-      const collected = shared(DASHBOARD_LIMITS)?.claude;
+-      // The limits step's reading is the newest of the collector's rule: it stands. Read from the
+-      // file alone, the local stat only has whole seconds: keep the collected peak for the same week.
+-      if (local?.checked) this.reading = local;
+-      else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
+-        if (local.resets === collected?.resets) local.pct = Math.max(local.pct, collected.pct);
+-        this.reading = local;
+-      } else this.reading = collected ?? null;
+-      this.codex = codex;
+-      if (checkCodex) this.codexAt = now;
+-      if (this.updateShown(Date.now())) cx.notify();
+-    } finally {
+-      if (manual) {
+-        this.refreshing = false;
+-        cx.notify();
+-      }
+-    }
++    const checkCodex = forceCodex || now - this.codexAt >= CODEX_EVERY;
++    const [local, codex] = await Promise.all([this.readClaude(), checkCodex ? this.readCodex() : this.codex]);
++    if (this.syncDashboard(Date.now())) cx.notify();
++    // A dashboard collection or a newer poll can finish while this poll is in flight.
++    if (id !== this.pollId || dashboardAt !== this.dashboardAt) return;
++    const collected = shared(DASHBOARD_LIMITS)?.claude;
++    // The limits step's reading is the newest of the collector's rule: it stands. Read from the
++    // file alone, the local stat only has whole seconds: keep the collected peak for the same week.
++    if (local?.checked) this.reading = local;
++    else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
++      if (local.resets === collected?.resets) local.pct = Math.max(local.pct, collected.pct);
++      this.reading = local;
++    } else this.reading = collected ?? null;
++    this.codex = codex;
++    if (checkCodex) this.codexAt = now;
++    if (this.updateShown(Date.now())) cx.notify();
+   }
+
+   updateShown(now) {
+@@ -193,24 +178,11 @@ export default class Glance {
+     this.syncDashboard(Date.now());
+     const rows = this.shown ?? [];
+     const t = theme(), width = sidebarWidth();
+-    return width < 160
+-      ? v_flex().size_full().items_center().pb(2).child(this.rail(t, rows)).child(this.refreshButton(t))
+-      : this.side(t, rows, width);
++    return width < 160 ? this.rail(t, rows) : this.side(t, rows, width);
+   }
+
+   open() { run("mod.open", { name: "agent-usage" }); }
+
+-  refreshButton(t) {
+-    const b = div().id("usage-refresh").size(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted)
+-      .on_click((_e, cx) => {
+-        cx.stop_propagation();
+-        if (!this.refreshing) cx.spawn(async (cx) => this.look(cx, true, true));
+-      });
+-    if (this.refreshing) return b.tooltip("Refreshing usage").child(svg("mods/workspace-chrome/spinner.svg").size(12).spin(900));
+-    return b.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
+-      .tooltip("Refresh usage").child(svg("mods/agent-usage/refresh.svg").size(12));
+-  }
+-
+   track(t, x, h, tickH) {
+     const color = x.old ? t.dim : levelColor(x.level, t);
+     return div().relative().w_full().h(h).flex_none().rounded(h / 2).bg(t.hover)
+@@ -225,14 +197,12 @@ export default class Glance {
+   side(t, rows, width) {
+     const el = v_flex().id("usage-side").size_full().px(16).justify_center().gap(4).cursor_pointer()
+       .hover((st) => st.bg(t.hover)).on_click(() => this.open());
+-    if (!rows.length) return el.child(h_flex().items_center()
+-      .child(div().flex_1().text_size(11.5).text_color(t.dim).child("No reading yet"))
+-      .child(this.refreshButton(t)));
++    if (!rows.length) return el.child(div().text_size(11.5).text_color(t.dim).child("No reading yet"));
+
+     const mono = MONO();
+     if (rows.length === 1) {
+       const x = rows[0];
+-      el.child(h_flex().gap(5).items_center()
++      el.child(h_flex().gap(5).items_center().tooltip(this.tip(x))
+         .child(agentIcon(x.agent, 12))
+         .child(div().flex_1().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.label))
+         .child(div().font_family(mono).text_size(13).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
+@@ -241,12 +211,7 @@ export default class Glance {
+       el.gap(5);
+       for (const x of rows) {
+         const row = h_flex().id(`usage-row-${x.agent}`).h(13).gap(width < 210 ? 4 : 8).items_center()
+-          .when(width < 250, (d) => d.tooltip(this.tip(x)))
+-          .on_hover((over, cx) => {
+-            if (!over && this.hoverAgent !== x.agent) return;
+-            this.hoverAgent = over ? x.agent : null;
+-            cx.notify();
+-          });
++          .tooltip(this.tip(x));
+         row.child(h_flex().w(width < 210 ? 62 : 74).flex_none().gap(5).items_center()
+           .child(agentIcon(x.agent, 12))
+           .child(div().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
+@@ -256,21 +221,11 @@ export default class Glance {
+       }
+     }
+
+-    const x = widgetForecast(rows, this.hoverAgent);
+-    const color = x.old ? t.dim : x.level === "ok" ? t.muted : levelColor(x.level, t);
+-    const footer = h_flex().id("usage-forecast").gap(6).items_center().text_size(11.5)
+-      .tooltip(x.agent ? this.tip(x) : rows.map((r) => this.tip(r)).join("\n"))
+-      .when(Boolean(x.agent), (d) => d.child(agentIcon(x.agent, 12)))
+-      .child(div().flex_1().min_w(0).truncate().text_color(color).child(x.words));
+-    if (x.rate && width >= 250) footer.child(div().flex_none().font_family(mono).text_size(11).text_color(t.muted).child(x.rate));
+-    const working = agents().filter((a) => a.status === "working").length;
+-    if (working) footer.child(div().size(5).rounded(2.5).flex_none().bg(t.working).loop("opacity", { from: 0.25, to: 1, period: 1600 }))
+-      .child(div().flex_none().text_color(t.muted).child(String(working)));
+-    return el.child(footer.child(this.refreshButton(t)));
++    return el;
+   }
+
+   rail(t, rows) {
+-    const el = v_flex().id("usage-rail").flex_1().w_full().items_center().justify_center().gap(2).cursor_pointer()
++    const el = v_flex().id("usage-rail").size_full().items_center().justify_center().gap(2).cursor_pointer()
+       .hover((st) => st.bg(t.hover)).on_click(() => this.open());
+     if (!rows.length) return el.child(div().text_size(11.5).text_color(t.dim).child("—"));
+     for (const x of rows) {
+diff --git a/packages/agent-usage/mods/agent-usage/limits.js b/packages/agent-usage/mods/agent-usage/limits.js
+index a38622e..c538c3e 100644
+--- a/packages/agent-usage/mods/agent-usage/limits.js
++++ b/packages/agent-usage/mods/agent-usage/limits.js
+@@ -261,22 +261,12 @@ export function widgetRows(claude, codex, now) {
+     const reading = agent === "claude" ? claude : codex?.week;
+     const bu = weekly && !stale ? burn(reading, reading.at ?? now, now) : null;
+     const words = stale ? `as of ${WEEKDAYS[new Date(claude.at).getDay()]} ${clock(claude.at)}` : short(b, now);
+-    rows.push({ agent, label, weekly, primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
++    rows.push({ agent, label, weekly, pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
+       level: b.level, old: stale, words, rate: bu ? `${formatRate(bu.perHour)}%/h` : null });
+   }
+   return rows;
+ }
+
+-// The footer previews the pointed-at row and returns to the account summary on pointer exit.
+-export function widgetForecast(rows, hoveredAgent) {
+-  const hovered = rows.find((r) => r.agent === hoveredAgent);
+-  if (hovered) return hovered;
+-  if (rows.length === 2 && rows.every((r) => !r.old && r.level === "ok" && !r.rate)) {
+-    return { agent: null, level: "ok", words: "both will last" };
+-  }
+-  return rows.find((r) => r.primary);
+-}
+-
+ // Theme color of a level.
+ export function levelColor(level, t) {
+   return level === "ok" ? t.ansi2 : level === "tight" ? t.ansi3 : level === "none" ? t.dim : t.ansi1;
+diff --git a/packages/agent-usage/mods/agent-usage/limits.test.mjs b/packages/agent-usage/mods/agent-usage/limits.test.mjs
+index c2e6091..650271c 100644
+--- a/packages/agent-usage/mods/agent-usage/limits.test.mjs
++++ b/packages/agent-usage/mods/agent-usage/limits.test.mjs
+@@ -138,22 +138,6 @@ test('each widget row speaks for its own most urgent window', () => {
+   assert.deepEqual(L.widgetRows(null, { week: { pct: 70, resets: now } }, now), []);
+ });
+
+-test('the shared widget note previews either agent and restores its default on exit', () => {
+-  const week = (pct) => ({ pct, resets, at: now });
+-  const dry = L.widgetRows(week(100), { week: week(20) }, now);
+-  assert.equal(L.widgetForecast(dry, null), dry[0]);
+-  assert.equal(L.widgetForecast(dry, 'codex'), dry[1]);
+-  assert.equal(L.widgetForecast(dry, 'claude'), dry[0]);
+-  const reversed = L.widgetRows(week(20), { week: week(100) }, now);
+-  assert.equal(L.widgetForecast(reversed, null), reversed[1]);
+-  const calm = L.widgetRows(week(20), { week: week(5) }, now);
+-  assert.equal(L.widgetForecast(calm, null).words, 'both will last');
+-  assert.equal(L.widgetForecast(calm, 'codex'), calm[1]);
+-  assert.equal(L.widgetForecast(calm, null).words, 'both will last');
+-  const single = L.widgetRows(null, { week: week(100) }, now);
+-  assert.equal(L.widgetForecast(single, 'claude'), single[0]);
+-});
+-
+ test('the widget builds a Codex burst from accepted replies and forgets earlier windows and restarts', () => {
+   const week = { pct: 70, resets };
+   const at = now - H;
+diff --git a/packages/hide-names/mods/side-names/main.js b/packages/hide-names/mods/side-names/main.js
+index 746453c..8c378ae 100644
+--- a/packages/hide-names/mods/side-names/main.js
++++ b/packages/hide-names/mods/side-names/main.js
+@@ -4,7 +4,7 @@
+ // machine menu draw made-up machine names (alias.js); and the top has no "Search or run" field (it only
+ // opened the palette). The popups it opens itself are `side-names`.
+
+-import { View, div, image } from "gpui-kit";
++import { View, div, image, svg } from "gpui-kit";
+ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+ import { agents, checking, keys, layout, openOverlay, props, run, shared, spaces, theme, updates, window } from "herdr";
+ // names: a made-up machine name while shared `names.hidden` is on.
+@@ -19,6 +19,7 @@ export default class SheetSide extends View {
+     const options = props();
+     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
+     this.part = options?.part ?? "spaces";
++    this.showAutomations = options?.showAutomations === true;
+     const persist = !checking();
+     if (this.part === "spaces") {
+       this.spaces = new SpaceList(cx, persist);
+@@ -29,9 +30,10 @@ export default class SheetSide extends View {
+   }
+
+   button(t, id, glyph, label, action) {
++    const symbol = glyph.startsWith("mods/") ? svg(glyph).size(15).flex_none() : icon(glyph, 15);
+     return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7)
+       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
+-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 15));
++      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(symbol);
+   }
+
+   search(t, mac, width) {
+@@ -76,7 +78,7 @@ export default class SheetSide extends View {
+       .text_size(11.5).font_medium().text_color(t.dim).child(title);
+   }
+
+-  footer(t, narrow) {
++  footer(t, root, width) {
+     const machine = spaces().find(s => s.active)?.machine ?? null;
+     // names: made up while hidden; this computer's label stays.
+     const label = machine ? (shared("names.hidden") === true ? alias.machine(machine) : machine) : "This computer";
+@@ -84,8 +86,17 @@ export default class SheetSide extends View {
+       props: { menu: "machines" } });
+     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
+       .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
+-    if (narrow) return h_flex().size_full().items_center().justify_center()
++    const panel = this.showAutomations && width >= 66 ? findNode(root, "panel") : null;
++    const body = findNode(panel, "panel-body");
++    const hasAutomations = findNode(body, "automations")?.content?.mod === "automations";
++    const automationsOpen = !panel?.hidden && body?.active === "automations";
++    const automations = () => this.button(t, "sheet-automations", "mods/automations/automations.svg", "Automations",
++      () => run("tabs-names.toggle-automations"))
++      .accessibility_label("Automations")
++      .when(automationsOpen, el => el.bg(t.selected).text_color(t.foreground));
++    if (!expanded(width)) return h_flex().size_full().items_center().justify_center()
+       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
++      .when(hasAutomations, el => el.child(automations().w(22)))
+       .child(settings.w(22));
+
+     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
+@@ -94,7 +105,9 @@ export default class SheetSide extends View {
+         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
+         .child(icon(machine ? "server" : "monitor", 15))
+         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
+-      .child(settings);
++      .child(h_flex().flex_none().items_center()
++        .when(hasAutomations, el => el.child(automations()))
++        .child(settings));
+   }
+
+   revealSpace() {
+@@ -164,7 +177,7 @@ export default class SheetSide extends View {
+     if (this.part === "top") rememberWidth(root, node);
+     switch (this.part) {
+       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
+-      case "foot": return this.footer(t, narrow);
++      case "foot": return this.footer(t, root, width);
+       case "agents": return this.agents ? this.agentList(t, narrow) : div().size_full();
+       default: return this.spaces ? this.spaceList(t, narrow, window()?.platform === "macos", width) : div().size_full();
+     }
+diff --git a/packages/hide-names/mods/tabs-names/main.js b/packages/hide-names/mods/tabs-names/main.js
+index eba56bb..f111af1 100644
+--- a/packages/hide-names/mods/tabs-names/main.js
++++ b/packages/hide-names/mods/tabs-names/main.js
+@@ -4,7 +4,7 @@
+ import { View, div, svg, image } from "gpui-kit";
+ import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
+ // names: appHome, readTextFile, focused, nextCommand and notify serve the Editor button and the key commands.
+-import { appHome, readTextFile, focused, nextCommand, notify, spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
++import { appHome, readTextFile, focused, nextCommand, notify, spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, props } from "herdr";
+ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+ // names: made-up tab names while shared `names.hidden` is on.
+ import * as alias from "./alias.js";
+@@ -57,7 +57,7 @@ function savedPanels() {
+
+ // names: each toolbar button's width with its label (its padding, icon, gap and text at 12.5 px),
+ // and with only its icon, so the squeeze makes room for Power Tools' extra buttons.
+-const TOOL_WIDTH = { editor: 71, files: 64, search: 78, git: 54, changes: 86 };
++const TOOL_WIDTH = { editor: 71, files: 64, search: 78, git: 54, gitview: 86, changes: 86, automations: 108 };
+ const TOOL_ICON_WIDTH = 32;
+ const EDITOR_GAP = 4;
+ // names: how far (px at zoom 1) the pointer moves with a tab held before it is a drag, so a plain
+@@ -84,6 +84,7 @@ export default class Tabs extends View {
+       for (;;) {
+         const command = await nextCommand();
+         if (command === "toggle-git") this.togglePanel("git", cx);
++        else if (command === "toggle-automations") this.togglePanel("automations", cx);
+         else if (this.hasEditor && (command === "toggle-editor" || command === "open-editor")) this.editorAction(focused()?.tab, command);
+       }
+     });
+@@ -104,15 +105,17 @@ export default class Tabs extends View {
+   }
+
+   // names: the toolbar and the Git shortcut use the same panel switch. Search opens
+-  // through `project-search`, which takes the keyboard; Git is the Changes slot's `git-panel`.
++  // through `project-search`, which takes the keyboard; Git opens the Changes slot.
+   togglePanel(id, cx) {
+     const root = layout(), panel = findNode(root, "panel"), body = findNode(panel, "panel-body");
+     if (!body) return;
++    const changesMod = findNode(body, "changes")?.content?.mod;
+     if (id === "git") {
+       const enabled = shared("workspace.panels") ?? ["files", "changes"];
+-      if (!enabled.includes("changes") || findNode(body, "changes")?.content?.mod !== "git-panel") return;
++      if (!enabled.includes("changes") || !["git-panel", "gitview"].includes(changesMod)) return;
+       id = "changes";
+     }
++    if (id === "changes" && changesMod === "gitview") return run("mod.open", { name: "gitview-sidebar" });
+     const space = spaces().find(p => p.active);
+     if (shownPanel(panel, body) === id) this.choosePanel(space, null, cx);
+     else if (id === "search") run("project-search.open");
+@@ -310,20 +313,30 @@ export default class Tabs extends View {
+       this.selectedIndex = active;
+       if (active >= 0) this.scroll.scroll_to_item(active);
+     }
+-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
++    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"])];
+     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
++    const automations = findNode(body, "automations")?.content?.mod === "automations";
++    if (automations && !enabled.includes("automations")) enabled.push("automations");
++    const footer = findNode(sidebar, "sidebar-footer");
++    const automationsInFooter = !sidebar?.hidden && !footer?.hidden &&
++      footer?.content?.props?.showAutomations === true && (sidebar?.size?.px ?? DEFAULT_SIDEBAR_WIDTH) >= 66;
+     // names: the Power Tools panel has a Search child and Git in the Changes slot,
+     // and Editor (with File Editor installed and a tab selected) toggles a pane left of Files.
+     const search = findNode(body, "search")?.content?.mod === "project-search";
+-    const git = findNode(body, "changes")?.content?.mod === "git-panel";
++    const changesMod = findNode(body, "changes")?.content?.mod;
++    const gitview = changesMod === "gitview";
++    const git = changesMod === "git-panel";
++    const changesTool = gitview ? "gitview" : git ? "git" : "changes";
+     const editor = Boolean(this.hasEditor && selected);
+-    const editorOpen = editor && allPanes.some(p => p.tab === selected && p.mod === "file-editor");
++    const hiddenTools = props()?.hiddenTools ?? [];
+     const tools = [
+       editor && "editor",
+       enabled.includes("files") && "files",
+       search && "search",
+-      enabled.includes("changes") && (git ? "git" : "changes"),
+-    ].filter(Boolean);
++      enabled.includes("changes") && changesTool,
++      automations && !automationsInFooter && "automations",
++    ].filter(tool => tool && !hiddenTools.includes(tool));
++    const editorOpen = tools.includes("editor") && allPanes.some(p => p.tab === selected && p.mod === "file-editor");
+     const windows = w?.platform === "windows";
+     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
+     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
+@@ -335,7 +348,7 @@ export default class Tabs extends View {
+     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
+     // Keep room for the active tab before giving any of it to the panels.
+     // names: the widths are Power Tools' buttons (see TOOL_WIDTH), not only Files and Changes.
+-    const gap = editor ? EDITOR_GAP : 0;
++    const gap = tools.includes("editor") ? EDITOR_GAP : 0;
+     const panelWidths = tools.reduce((sum, tool) => sum + TOOL_WIDTH[tool], gap);
+     const iconWidths = tools.length * TOOL_ICON_WIDTH + gap;
+     const panelLabels = tabRoom >= 110 + panelWidths;
+@@ -467,11 +480,13 @@ export default class Tabs extends View {
+       .child(div().flex_1())
+       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
+         // names: Editor, then Files, Search and Git (Changes when the slot holds Herdr's own panel).
+-        .when(panelIcons && editor, el => el.child(toolButton("toggle-editor", "Editor", "mods/workspace-chrome/square-pen.svg", editorOpen,
++        .when(panelIcons && tools.includes("editor"), el => el.child(toolButton("toggle-editor", "Editor", "mods/workspace-chrome/square-pen.svg", editorOpen,
+           () => this.editorAction(selected, "toggle-editor"), editorOpen ? "Close this tab’s file editor" : "Open this tab’s file editor").mr(EDITOR_GAP)))
+-        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
+-        .when(panelIcons && search, el => el.child(panelButton("search", "Search", "mods/workspace-chrome/search.svg")))
+-        .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", git ? "Git" : "Changes", "mods/changes/changes.svg")))
++        .when(panelIcons && tools.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
++        .when(panelIcons && tools.includes("search"), el => el.child(panelButton("search", "Search", "mods/workspace-chrome/search.svg")))
++        .when(panelIcons && tools.includes(changesTool), el => el.child(panelButton("changes",
++          git ? "Git" : "Changes", gitview ? "mods/gitview/icons/branch.svg" : "mods/changes/changes.svg")))
++        .when(panelIcons && tools.includes("automations"), el => el.child(panelButton("automations", "Automations", "mods/automations/automations.svg")))
+         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
+           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
+           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
+diff --git a/packages/spaces-sidebar/mods/spaces-sidebar/main.js b/packages/spaces-sidebar/mods/spaces-sidebar/main.js
+index 54e090f..3e79361 100644
+--- a/packages/spaces-sidebar/mods/spaces-sidebar/main.js
++++ b/packages/spaces-sidebar/mods/spaces-sidebar/main.js
+@@ -342,7 +342,10 @@ export default class Spaces extends View {
+     const m = w.machine ?? null;
+     if (!folder) return [];
+     const files = this.stackFiles[JSON.stringify([m, folder])]?.found;
+-    return stacks.stacksFor(folder, m ? "/home" : home(), this.stackLists[m ?? ""], files);
++    const found = stacks.stacksFor(folder, m ? "/home" : home(), this.stackLists[m ?? ""], files);
++    return props()?.showDockerCompose === false
++      ? found.filter((stack) => stack.kind !== "compose" || stack.dev)
++      : found;
+   }
+
+   // Starts or stops stacks on a machine, one after another, and asks again what runs when done.
