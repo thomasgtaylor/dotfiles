@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+app_automations_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export HERDR_PLUGIN_CONFIG_DIR="$app_automations_dir/config"
+export HERDR_PLUGIN_STATE_DIR="$app_automations_dir/state"
+export PATH="$app_automations_dir/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+unset HERDR_BIN_PATH
+exec "$app_automations_dir/bin/herdr-automations" "$@"

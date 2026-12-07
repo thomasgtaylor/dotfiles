@@ -1,0 +1,26 @@
+{
+  "zoom": 1.4,
+  "sounds": {
+    "enabled": true
+  },
+  "font": "FiraCode Nerd Font Mono",
+  "font_size": 14,
+  "font_ligatures": false,
+  "ui_font": "FiraCode Nerd Font Mono",
+  "minimum_contrast": 1,
+  "option_as_alt": "auto",
+  "telemetry": false,
+  "layouts": {
+    "main": {
+      "pane_gaps": "4",
+      "sidebar_button": "rail"
+    },
+    "herdr-powertools": {
+      "pane_gaps": "4",
+      "sidebar_button": "hide",
+      "space_marks": "letter",
+      "helpers": "show"
+    }
+  },
+  "appearance": "light"
+}
